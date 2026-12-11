@@ -1,0 +1,72 @@
+name: CI/CD gestion-produits
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+env:
+  WEB_IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/gestion-produits-web
+  DB_IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/gestion-produits-db
+
+jobs:
+  build:
+    name: Build & push des images
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag = SHA court du commit
+        id: meta
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Image web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/web/Dockerfile
+          push: true
+          tags: |
+            ${{ env.WEB_IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.WEB_IMAGE }}:latest
+
+      - name: Image db
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/db/Dockerfile
+          push: true
+          tags: |
+            ${{ env.DB_IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.DB_IMAGE }}:latest
+
+  deploy:
+    name: Déploiement sur Kubernetes
+    needs: build
+    runs-on: self-hosted          # runner installé sur le PC qui héberge minikube
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Seule l'image web change de tag : MySQL n'est pas redémarré à chaque push
+      - name: Pointer le Deployment web sur la nouvelle image
+        run: sed -i "s|gestion-produits-web:.*|gestion-produits-web:${TAG}|" k8s/Deployment.yaml
+
+      - name: Appliquer les manifests
+        run: kubectl apply -f k8s/
+
+      - name: Attendre la fin du rolling update
+        run: kubectl rollout status deployment/web --timeout=300s
+
+      - name: État du cluster
+        run: kubectl get deploy,pods,svc -o wide
