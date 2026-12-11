@@ -1,0 +1,126 @@
+# Mot de passe root MySQL (imposé par php/www/connect.php)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: db-secret
+type: Opaque
+stringData:
+  MYSQL_ROOT_PASSWORD: root
+---
+# Stockage persistant de la base
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Stockage partagé par les 3 pods web : photos (uploads) + sessions PHP
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: web-data
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+  labels:
+    app: gestion-produits
+    tier: db
+spec:
+  replicas: 1                 # une seule instance MySQL (pas de cluster MySQL)
+  strategy:
+    type: Recreate            # jamais deux MySQL sur le même volume
+  selector:
+    matchLabels:
+      app: gestion-produits
+      tier: db
+  template:
+    metadata:
+      labels:
+        app: gestion-produits
+        tier: db
+    spec:
+      containers:
+        - name: mysql
+          image: estebanrussias/gestion-produits-db:1.0.0
+          ports:
+            - containerPort: 3306
+          envFrom:
+            - secretRef:
+                name: db-secret
+          volumeMounts:
+            - name: mysql-data
+              mountPath: /var/lib/mysql
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -p$MYSQL_ROOT_PASSWORD"]
+            initialDelaySeconds: 15
+            periodSeconds: 5
+      volumes:
+        - name: mysql-data
+          persistentVolumeClaim:
+            claimName: mysql-data
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels:
+    app: gestion-produits
+    tier: web
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: gestion-produits
+      tier: web
+  template:
+    metadata:
+      labels:
+        app: gestion-produits
+        tier: web
+    spec:
+      containers:
+        - name: web
+          image: estebanrussias/gestion-produits-web:1.0.0
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: web-data
+              mountPath: /var/www/html/uploads
+              subPath: uploads
+            - name: web-data
+              mountPath: /var/lib/php/sessions
+              subPath: sessions
+          readinessProbe:
+            httpGet:
+              path: /index.php
+              port: 80
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /index.php
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: web-data
+          persistentVolumeClaim:
+            claimName: web-data
